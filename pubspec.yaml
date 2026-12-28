@@ -1,12 +1,12 @@
 
 name: old_style_new_memories
-description: OLD STYLE NEW MEMORIES - Classic Photo Gallery
+description: OLD STYLE NEW MEMORIES - Vintage Photo Album
 publish_to: 'none'
 
-version: 2.0.0+2
+version: 2.1.0+3
 
 environment:
-  sdk: '>=3.3.0 <4.0.0'
+  sdk: '>=3.10.0 <4.0.0'
 
 dependencies:
   flutter:
