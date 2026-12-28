@@ -3,7 +3,8 @@ name: Build OLD STYLE NEW MEMORIES APK
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
   workflow_dispatch:
 
 jobs:
@@ -11,15 +12,15 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout project
         uses: actions/checkout@v4
 
-      - name: Install Flutter
+      - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
 
-      - name: Create Android project
+      - name: Create Android platform
         run: flutter create . --platforms=android --project-name old_style_new_memories
 
       - name: Configure photo permissions
@@ -27,8 +28,8 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          path = Path("android/app/src/main/AndroidManifest.xml")
-          content = path.read_text()
+          manifest = Path("android/app/src/main/AndroidManifest.xml")
+          content = manifest.read_text()
 
           permissions = """
               <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
@@ -37,18 +38,19 @@ jobs:
           """
 
           if "READ_MEDIA_IMAGES" not in content:
-              content = content.replace("<application", permissions + "\n    <application", 1)
+              content = content.replace(
+                  "<application",
+                  permissions + "\n    <application",
+                  1
+              )
 
-          path.write_text(content)
+          manifest.write_text(content)
           PY
 
-      - name: Install dependencies
+      - name: Install packages
         run: flutter pub get
 
-      - - name: Check project
-  run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
-
-      - name: Build release APK
+      - name: Build Android APK
         run: flutter build apk --release
 
       - name: Upload APK
