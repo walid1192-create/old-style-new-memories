@@ -1,17 +1,22 @@
-
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:photo_manager/photo_manager.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:share_plus/share_plus.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const OldMemoriesApp());
 }
 
-const Color cream = Color(0xFFF5EFE3);
-const Color paper = Color(0xFFFFFCF5);
-const Color brown = Color(0xFF684B35);
-const Color gold = Color(0xFFB18A56);
-const Color ink = Color(0xFF30271F);
+const Color paper = Color(0xFFFFF8E9);
+const Color parchment = Color(0xFFF0E1C5);
+const Color leather = Color(0xFF593923);
+const Color leatherDark = Color(0xFF302016);
+const Color gold = Color(0xFFB58A4A);
+const Color ink = Color(0xFF33251B);
 
 class OldMemoriesApp extends StatelessWidget {
   const OldMemoriesApp({super.key});
@@ -19,493 +24,718 @@ class OldMemoriesApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      debugShowCheckedModeBanner: false,
       title: 'OLD STYLE NEW MEMORIES',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
         useMaterial3: true,
-        scaffoldBackgroundColor: cream,
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: brown,
-          surface: paper,
-        ),
+        scaffoldBackgroundColor: parchment,
+        colorScheme: ColorScheme.fromSeed(seedColor: leather),
         fontFamily: 'Georgia',
       ),
-      home: const GalleryHome(),
+      home: const MemoryBookHome(),
     );
   }
 }
 
-class GalleryHome extends StatefulWidget {
-  const GalleryHome({super.key});
+class MemoryAlbum {
+  final String id;
+  final String name;
+  final List<String> assetIds;
+  const MemoryAlbum(this.id, this.name, this.assetIds);
 
-  @override
-  State<GalleryHome> createState() => _GalleryHomeState();
+  Map<String, dynamic> toJson() => {
+    'id': id, 'name': name, 'assetIds': assetIds,
+  };
+
+  factory MemoryAlbum.fromJson(Map<String, dynamic> json) => MemoryAlbum(
+    json['id'] as String,
+    json['name'] as String,
+    List<String>.from(json['assetIds'] ?? const []),
+  );
 }
 
-class _GalleryHomeState extends State<GalleryHome> {
+class MemoryBookHome extends StatefulWidget {
+  const MemoryBookHome({super.key});
+
+  @override
+  State<MemoryBookHome> createState() => _MemoryBookHomeState();
+}
+
+class _MemoryBookHomeState extends State<MemoryBookHome> {
   List<AssetEntity> photos = [];
+  List<MemoryAlbum> albums = [];
+  Set<String> favorites = {};
+  Set<String> selected = {};
   bool loading = true;
-  bool permissionDenied = false;
-  String albumName = 'ALL MEMORIES';
+  bool denied = false;
+  bool dark = false;
   int tab = 0;
+  String search = '';
+
+  Color get page => dark ? const Color(0xFF241B15) : paper;
+  Color get textColor => dark ? paper : ink;
 
   @override
   void initState() {
     super.initState();
-    loadPhotos();
+    _restore();
+  }
+
+  Future<void> _restore() async {
+    final prefs = await SharedPreferences.getInstance();
+    favorites = (prefs.getStringList('favorites') ?? []).toSet();
+    dark = prefs.getBool('dark_mode') ?? false;
+    final raw = prefs.getStringList('memory_albums') ?? [];
+    albums = raw.map((s) {
+      try {
+        return MemoryAlbum.fromJson(jsonDecode(s) as Map<String, dynamic>);
+      } catch (_) {
+        return const MemoryAlbum('', '', []);
+      }
+    }).where((a) => a.id.isNotEmpty).toList();
+    if (mounted) setState(() {});
+    await loadPhotos();
+  }
+
+  Future<void> _save() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList('favorites', favorites.toList());
+    await prefs.setBool('dark_mode', dark);
+    await prefs.setStringList('memory_albums', albums.map((a) {
+      // Encode JSON safely without adding another dependency.
+      return jsonEncode(a.toJson());
+    }).toList());
   }
 
   Future<void> loadPhotos() async {
-    setState(() {
-      loading = true;
-      permissionDenied = false;
-    });
-
+    if (mounted) setState(() { loading = true; denied = false; });
     try {
-      final permission =
-          await PhotoManager.requestPermissionExtend();
-
+      final permission = await PhotoManager.requestPermissionExtend();
       if (!permission.hasAccess) {
-        if (mounted) {
-          setState(() {
-            loading = false;
-            permissionDenied = true;
-          });
-        }
+        if (mounted) setState(() { denied = true; loading = false; });
         return;
       }
-
-      final albums = await PhotoManager.getAssetPathList(
+      final paths = await PhotoManager.getAssetPathList(
         type: RequestType.image,
         onlyAll: true,
       );
-
-      if (albums.isEmpty) {
-        if (mounted) {
-          setState(() {
-            photos = [];
-            loading = false;
-          });
-        }
-        return;
-      }
-
-      final images = await albums.first.getAssetListPaged(
-        page: 0,
-        size: 300,
-      );
-
-      if (mounted) {
-        setState(() {
-          photos = images;
-          loading = false;
-        });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          loading = false;
-        });
-      }
+      final result = paths.isEmpty
+          ? <AssetEntity>[]
+          : await paths.first.getAssetListPaged(page: 0, size: 500);
+      if (!mounted) return;
+      setState(() { photos = result; loading = false; });
+    } catch (_) {
+      if (mounted) setState(() => loading = false);
     }
   }
 
-  void openPhoto(int index) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (_) => PhotoViewer(
-          photos: photos,
-          initialIndex: index,
-        ),
-      ),
-    );
+  List<AssetEntity> get visiblePhotos {
+    Iterable<AssetEntity> list = photos;
+    if (tab == 2) list = list.where((p) => favorites.contains(p.id));
+    if (search.trim().isNotEmpty) {
+      final q = search.toLowerCase();
+      list = list.where((p) =>
+        p.title.toLowerCase().contains(q) ||
+        p.createDateTime.toString().contains(q));
+    }
+    return list.toList();
   }
 
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 20, 22, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(
-                        Icons.camera_alt_outlined,
-                        color: brown,
-                        size: 27,
-                      ),
-                      const SizedBox(width: 10),
-                      const Expanded(
-                        child: Text(
-                          'OLD STYLE',
-                          style: TextStyle(
-                            color: brown,
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            letterSpacing: 3,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: loadPhotos,
-                        icon: const Icon(
-                          Icons.refresh,
-                          color: brown,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  const Text(
-                    'NEW MEMORIES',
-                    style: TextStyle(
-                      color: gold,
-                      fontSize: 15,
-                      letterSpacing: 5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Container(
-                    height: 1,
-                    color: gold.withOpacity(0.5),
-                  ),
-                  const SizedBox(height: 18),
-                  const Text(
-                    'Every picture tells a story.',
-                    style: TextStyle(
-                      color: ink,
-                      fontSize: 22,
-                      fontStyle: FontStyle.italic,
-                    ),
-                  ),
-                  const SizedBox(height: 7),
-                  Text(
-                    '${photos.length} precious memories',
-                    style: const TextStyle(
-                      color: brown,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            Expanded(
-              child: loading
-                  ? const Center(
-                      child: CircularProgressIndicator(
-                        color: brown,
-                      ),
-                    )
-                  : permissionDenied
-                      ? _permissionScreen()
-                      : photos.isEmpty
-                          ? _emptyScreen()
-                          : RefreshIndicator(
-                              color: brown,
-                              onRefresh: loadPhotos,
-                              child: GridView.builder(
-                                padding: const EdgeInsets.all(12),
-                                physics:
-                                    const AlwaysScrollableScrollPhysics(),
-                                gridDelegate:
-                                    const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 3,
-                                  crossAxisSpacing: 9,
-                                  mainAxisSpacing: 9,
-                                ),
-                                itemCount: photos.length,
-                                itemBuilder: (context, index) {
-                                  return PhotoTile(
-                                    asset: photos[index],
-                                    onTap: () => openPhoto(index),
-                                  );
-                                },
-                              ),
-                            ),
-            ),
-
-            Container(
-              decoration: BoxDecoration(
-                color: paper,
-                border: Border(
-                  top: BorderSide(
-                    color: gold.withOpacity(0.35),
-                  ),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(vertical: 12),
-              child: const Center(
-                child: Text(
-                  'PRESERVE THE MOMENT • KEEP THE MEMORY',
-                  style: TextStyle(
-                    color: brown,
-                    fontSize: 10,
-                    letterSpacing: 1.5,
-                  ),
-                ),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
+  Future<void> toggleFavorite(AssetEntity asset) async {
+    setState(() {
+      if (!favorites.add(asset.id)) favorites.remove(asset.id);
+    });
+    await _save();
   }
 
-  Widget _permissionScreen() {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(25),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            const Icon(
-              Icons.photo_library_outlined,
-              color: gold,
-              size: 65,
-            ),
-            const SizedBox(height: 20),
-            const Text(
-              'YOUR MEMORIES ARE WAITING',
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                color: brown,
-                fontSize: 17,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'Allow photo access to display your gallery.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: ink),
-            ),
-            const SizedBox(height: 20),
-            ElevatedButton(
-              onPressed: () async {
-                await PhotoManager.openSetting();
-                await loadPhotos();
-              },
-              child: const Text('OPEN SETTINGS'),
-            ),
-          ],
+  Future<void> createAlbum() async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: paper,
+        title: const Text('Create a memory album'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Album name'),
         ),
-      ),
-    );
-  }
-
-  Widget _emptyScreen() {
-    return Center(
-      child: Column(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: const [
-          Icon(
-            Icons.photo_album_outlined,
-            color: gold,
-            size: 65,
-          ),
-          SizedBox(height: 15),
-          Text(
-            'NO MEMORIES YET',
-            style: TextStyle(
-              color: brown,
-              fontSize: 18,
-              letterSpacing: 2,
-            ),
-          ),
-          SizedBox(height: 8),
-          Text(
-            'Your pictures will appear here.',
-            style: TextStyle(color: ink),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('CANCEL')),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, controller.text.trim()),
+            child: const Text('CREATE'),
           ),
         ],
       ),
     );
+    if (name == null || name.isEmpty) return;
+    setState(() => albums.add(MemoryAlbum(
+      DateTime.now().microsecondsSinceEpoch.toString(), name, const [],
+    )));
+    await _save();
   }
-}
 
-class PhotoTile extends StatelessWidget {
-  final AssetEntity asset;
-  final VoidCallback onTap;
+  Future<void> openAlbum(MemoryAlbum album) async {
+    final ids = album.assetIds.toSet();
+    final items = photos.where((p) => ids.contains(p.id)).toList();
+    await Navigator.push(context, MaterialPageRoute(
+      builder: (_) => AlbumPage(
+        album: album,
+        photos: items,
+        allPhotos: photos,
+        onChanged: (updated) async {
+          final i = albums.indexWhere((a) => a.id == updated.id);
+          if (i >= 0) albums[i] = updated;
+          await _save();
+          if (mounted) setState(() {});
+        },
+      ),
+    ));
+  }
 
-  const PhotoTile({
-    super.key,
-    required this.asset,
-    required this.onTap,
-  });
+  Future<void> shareSelected() async {
+    final files = <XFile>[];
+    for (final p in photos.where((p) => selected.contains(p.id))) {
+      final file = await p.file;
+      if (file != null) files.add(XFile(file.path));
+    }
+    if (files.isEmpty) return;
+    await SharePlus.instance.share(ShareParams(
+      title: 'OLD STYLE NEW MEMORIES',
+      text: 'A memory worth keeping.',
+      files: files,
+    ));
+    if (mounted) setState(() => selected.clear());
+  }
+
+  Future<void> deleteSelected() async {
+    if (selected.isEmpty) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: paper,
+        title: const Text('Delete selected photos?'),
+        content: Text('This will delete ${selected.length} photo(s) from your device. This cannot be undone.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('CANCEL')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.red.shade800),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('DELETE'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    final ids = selected.toList();
+    try {
+      await PhotoManager.editor.deleteWithIds(ids);
+      selected.clear();
+      await loadPhotos();
+    } catch (_) {
+      if (mounted) _message('Could not delete these photos. Check photo permissions.');
+    }
+  }
+
+  void _message(String value) {
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(value)));
+  }
+
+  void openViewer(AssetEntity asset, List<AssetEntity> source) {
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => PhotoBookViewer(
+        photos: source,
+        initialIndex: source.indexOf(asset),
+        favoriteIds: favorites,
+        onFavorite: (p) => toggleFavorite(p),
+      ),
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(
-          color: paper,
-          border: Border.all(
-            color: gold.withOpacity(0.5),
+    final list = visiblePhotos;
+    return Scaffold(
+      backgroundColor: dark ? leatherDark : parchment,
+      body: SafeArea(
+        child: Column(children: [
+          Expanded(
+            child: loading
+              ? const Center(child: CircularProgressIndicator(color: gold))
+              : denied
+                ? _permissionPage()
+                : tab == 4
+                  ? _settingsPage()
+                  : tab == 1
+                    ? _albumsPage()
+                    : _bookPage(list),
+          ),
+          _bottomBar(),
+        ]),
+      ),
+    );
+  }
+
+  Widget _bookPage(List<AssetEntity> list) {
+    return Container(
+      margin: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+      decoration: BoxDecoration(
+        color: page,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: gold, width: 1.4),
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 12, offset: Offset(0, 5))],
+      ),
+      child: Column(children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 12, 8),
+          child: Row(children: [
+            const Icon(Icons.auto_stories, color: gold, size: 28),
+            const SizedBox(width: 10),
+            Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('OLD STYLE', style: TextStyle(color: textColor, fontSize: 19, fontWeight: FontWeight.bold, letterSpacing: 2.5)),
+              const Text('NEW MEMORIES', style: TextStyle(color: gold, fontSize: 13, letterSpacing: 3.5, fontWeight: FontWeight.bold)),
+            ])),
+            IconButton(onPressed: loadPhotos, icon: Icon(Icons.refresh, color: textColor)),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 20),
+          child: Divider(color: gold.withOpacity(.7), thickness: 1),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(18, 5, 18, 10),
+          child: Row(children: [
+            Expanded(child: Text(
+              tab == 2 ? 'Treasured Favorites' : 'Every picture tells a story.',
+              style: TextStyle(color: textColor, fontSize: 18, fontStyle: FontStyle.italic),
+            )),
+            Text('${list.length} photos', style: const TextStyle(color: gold, fontSize: 12)),
+          ]),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          child: TextField(
+            onChanged: (v) => setState(() => search = v),
+            style: TextStyle(color: textColor),
+            decoration: InputDecoration(
+              hintText: 'Search your memories...',
+              prefixIcon: const Icon(Icons.search, color: gold),
+              filled: true,
+              fillColor: dark ? leather : parchment,
+              contentPadding: const EdgeInsets.symmetric(vertical: 8),
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(14), borderSide: BorderSide.none),
+            ),
           ),
         ),
-        child: ClipRRect(
-          child: AssetThumbnail(asset: asset),
+        if (selected.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            child: Row(children: [
+              Text('${selected.length} selected', style: TextStyle(color: textColor)),
+              const Spacer(),
+              IconButton(onPressed: shareSelected, icon: const Icon(Icons.share, color: gold)),
+              IconButton(onPressed: deleteSelected, icon: const Icon(Icons.delete_outline, color: Colors.red)),
+              TextButton(onPressed: () => setState(() => selected.clear()), child: const Text('Cancel')),
+            ]),
+          ),
+        Expanded(
+          child: list.isEmpty
+            ? Center(child: Text('No memories found yet.', style: TextStyle(color: textColor)))
+            : GridView.builder(
+                padding: const EdgeInsets.all(12),
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 3, crossAxisSpacing: 9, mainAxisSpacing: 10,
+                ),
+                itemCount: list.length,
+                itemBuilder: (context, index) {
+                  final asset = list[index];
+                  return GestureDetector(
+                    onTap: () {
+                      if (selected.isNotEmpty) {
+                        setState(() => selected.contains(asset.id) ? selected.remove(asset.id) : selected.add(asset.id));
+                      } else {
+                        openViewer(asset, list);
+                      }
+                    },
+                    onLongPress: () => setState(() => selected.add(asset.id)),
+                    child: Stack(fit: StackFit.expand, children: [
+                      Container(
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(color: parchment, border: Border.all(color: gold, width: 1)),
+                        child: ClipRRect(borderRadius: BorderRadius.circular(3), child: AssetThumb(asset: asset)),
+                      ),
+                      Positioned(
+                        top: 4, right: 4,
+                        child: GestureDetector(
+                          onTap: () => toggleFavorite(asset),
+                          child: Icon(
+                            favorites.contains(asset.id) ? Icons.favorite : Icons.favorite_border,
+                            color: favorites.contains(asset.id) ? Colors.red : Colors.white,
+                            shadows: const [Shadow(color: Colors.black, blurRadius: 4)],
+                            size: 21,
+                          ),
+                        ),
+                      ),
+                      if (selected.contains(asset.id))
+                        Container(color: gold.withOpacity(.35), child: const Icon(Icons.check_circle, color: Colors.white, size: 32)),
+                    ]),
+                  );
+                },
+              ),
         ),
+        Padding(
+          padding: const EdgeInsets.all(8),
+          child: Text('PRESERVE THE MOMENT  •  KEEP THE MEMORY',
+            style: TextStyle(color: dark ? parchment : leather, fontSize: 9, letterSpacing: 1.2)),
+        ),
+      ]),
+    );
+  }
+
+  Widget _albumsPage() {
+    return Container(
+      margin: const EdgeInsets.all(10),
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: page, borderRadius: BorderRadius.circular(18), border: Border.all(color: gold)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('YOUR MEMORY BOOKS', style: TextStyle(color: textColor, fontWeight: FontWeight.bold, letterSpacing: 2, fontSize: 18)),
+        const SizedBox(height: 5),
+        const Text('Collect your moments in personal albums.', style: TextStyle(color: gold, fontStyle: FontStyle.italic)),
+        const SizedBox(height: 12),
+        Row(children: [
+          _albumCard('All Memories', photos.length, Icons.photo_library, () => setState(() => tab = 0)),
+          _albumCard('Favorites', favorites.length, Icons.favorite, () => setState(() => tab = 2)),
+        ]),
+        const SizedBox(height: 10),
+        Expanded(child: GridView.builder(
+          itemCount: albums.length + 1,
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 2, crossAxisSpacing: 12, mainAxisSpacing: 12, childAspectRatio: 1.05),
+          itemBuilder: (context, i) {
+            if (i == albums.length) {
+              return InkWell(onTap: createAlbum, child: _bookTile('New Album', 0, Icons.add, true));
+            }
+            final a = albums[i];
+            final count = a.assetIds.where((id) => photos.any((p) => p.id == id)).length;
+            return InkWell(
+              onTap: () => openAlbum(a),
+              onLongPress: () => _albumMenu(a),
+              child: _bookTile(a.name, count, Icons.menu_book, false),
+            );
+          },
+        )),
+      ]),
+    );
+  }
+
+  Widget _albumCard(String name, int count, IconData icon, VoidCallback onTap) =>
+    Expanded(child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      child: InkWell(onTap: onTap, child: _bookTile(name, count, icon, false)),
+    ));
+
+  Widget _bookTile(String name, int count, IconData icon, bool add) {
+    return Container(
+      decoration: BoxDecoration(
+        color: add ? leather : const Color(0xFF6A472E),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: gold, width: 2),
+        boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 5, offset: Offset(2, 3))],
+      ),
+      padding: const EdgeInsets.all(10),
+      child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+        Icon(icon, color: add ? parchment : const Color(0xFFFFD98C), size: 36),
+        const SizedBox(height: 8),
+        Text(name, maxLines: 2, textAlign: TextAlign.center, overflow: TextOverflow.ellipsis,
+          style: const TextStyle(color: paper, fontWeight: FontWeight.bold, fontSize: 13)),
+        const SizedBox(height: 3),
+        Text(add ? 'Create a book' : '$count memories', style: const TextStyle(color: parchment, fontSize: 10)),
+      ]),
+    );
+  }
+
+  Future<void> _albumMenu(MemoryAlbum album) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min, children: [
+        ListTile(leading: const Icon(Icons.edit), title: const Text('Rename album'), onTap: () => Navigator.pop(ctx, 'rename')),
+        ListTile(leading: const Icon(Icons.delete_outline), title: const Text('Delete album'), onTap: () => Navigator.pop(ctx, 'delete')),
+      ])),
+    );
+    if (action == 'delete') {
+      setState(() => albums.removeWhere((a) => a.id == album.id));
+      await _save();
+    } else if (action == 'rename') {
+      final c = TextEditingController(text: album.name);
+      final name = await showDialog<String>(context: context, builder: (ctx) => AlertDialog(
+        title: const Text('Rename album'),
+        content: TextField(controller: c, autofocus: true),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, c.text.trim()), child: const Text('Save')),
+        ],
+      ));
+      if (name != null && name.isNotEmpty) {
+        final i = albums.indexWhere((a) => a.id == album.id);
+        if (i >= 0) albums[i] = MemoryAlbum(album.id, name, album.assetIds);
+        await _save();
+        if (mounted) setState(() {});
+      }
+    }
+  }
+
+  Widget _settingsPage() => Container(
+    margin: const EdgeInsets.all(10),
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(color: page, borderRadius: BorderRadius.circular(18), border: Border.all(color: gold)),
+    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Text('BOOK SETTINGS', style: TextStyle(color: textColor, fontSize: 19, fontWeight: FontWeight.bold, letterSpacing: 2)),
+      const SizedBox(height: 20),
+      SwitchListTile(
+        value: dark,
+        activeColor: gold,
+        title: Text('Night reading mode', style: TextStyle(color: textColor)),
+        secondary: const Icon(Icons.dark_mode, color: gold),
+        onChanged: (v) async { setState(() => dark = v); await _save(); },
+      ),
+      ListTile(
+        leading: const Icon(Icons.refresh, color: gold),
+        title: Text('Refresh gallery', style: TextStyle(color: textColor)),
+        onTap: loadPhotos,
+      ),
+      const Spacer(),
+      Center(child: Text('OLD STYLE NEW MEMORIES\nVersion 2.1', textAlign: TextAlign.center,
+        style: TextStyle(color: textColor, height: 1.8, letterSpacing: 1))),
+    ]),
+  );
+
+  Widget _permissionPage() => Center(child: Padding(
+    padding: const EdgeInsets.all(24),
+    child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+      const Icon(Icons.photo_library_outlined, color: gold, size: 60),
+      const SizedBox(height: 16),
+      Text('YOUR MEMORIES ARE WAITING', style: TextStyle(color: textColor, fontWeight: FontWeight.bold)),
+      const SizedBox(height: 10),
+      Text('Allow photo access to build your memory book.', textAlign: TextAlign.center, style: TextStyle(color: textColor)),
+      const SizedBox(height: 16),
+      FilledButton(onPressed: () async { await PhotoManager.openSetting(); await loadPhotos(); },
+        child: const Text('OPEN SETTINGS')),
+    ]),
+  ));
+
+  Widget _bottomBar() => Container(
+    margin: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+    decoration: BoxDecoration(
+      color: leatherDark,
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(color: gold, width: 1.2),
+    ),
+    child: Row(children: [
+      _navItem(0, Icons.home, 'Home'),
+      _navItem(1, Icons.menu_book, 'Albums'),
+      _navItem(2, Icons.star, 'Saved'),
+      _navItem(4, Icons.settings, 'Settings'),
+    ]),
+  );
+
+  Widget _navItem(int index, IconData icon, String label) => Expanded(
+    child: InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: () => setState(() { tab = index; search = ''; selected.clear(); }),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, color: tab == index ? const Color(0xFFFFD477) : parchment, size: 22),
+          const SizedBox(height: 3),
+          Text(label, style: TextStyle(color: tab == index ? const Color(0xFFFFD477) : parchment, fontSize: 10)),
+        ]),
+      ),
+    ),
+  );
+}
+
+class AssetThumb extends StatelessWidget {
+  final AssetEntity asset;
+  const AssetThumb({super.key, required this.asset});
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Uint8List?>(
+    future: asset.thumbnailDataWithSize(const ThumbnailSize(420, 420)),
+    builder: (context, snapshot) {
+      if (snapshot.data != null) {
+        return Image.memory(snapshot.data!, fit: BoxFit.cover, width: double.infinity, height: double.infinity);
+      }
+      return Container(color: parchment, child: const Icon(Icons.image_outlined, color: gold));
+    },
+  );
+}
+
+class AlbumPage extends StatefulWidget {
+  final MemoryAlbum album;
+  final List<AssetEntity> photos;
+  final List<AssetEntity> allPhotos;
+  final Future<void> Function(MemoryAlbum) onChanged;
+  const AlbumPage({super.key, required this.album, required this.photos, required this.allPhotos, required this.onChanged});
+
+  @override
+  State<AlbumPage> createState() => _AlbumPageState();
+}
+
+class _AlbumPageState extends State<AlbumPage> {
+  late Set<String> ids;
+  @override
+  void initState() { super.initState(); ids = widget.album.assetIds.toSet(); }
+
+  Future<void> addPhotos() async {
+    final chosen = <String>{};
+    await showDialog<void>(context: context, builder: (ctx) => StatefulBuilder(
+      builder: (ctx, refresh) => AlertDialog(
+        backgroundColor: paper,
+        title: const Text('Choose memories'),
+        content: SizedBox(width: double.maxFinite, height: 360, child: GridView.builder(
+          gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, crossAxisSpacing: 5, mainAxisSpacing: 5),
+          itemCount: widget.allPhotos.length,
+          itemBuilder: (_, i) {
+            final p = widget.allPhotos[i];
+            final checked = ids.contains(p.id) || chosen.contains(p.id);
+            return GestureDetector(
+              onTap: () => refresh(() { if (chosen.contains(p.id)) { chosen.remove(p.id); } else { chosen.add(p.id); } }),
+              child: Stack(fit: StackFit.expand, children: [
+                AssetThumb(asset: p),
+                if (checked) Container(color: gold.withOpacity(.35), child: const Icon(Icons.check_circle, color: Colors.white)),
+              ]),
+            );
+          },
+        )),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('CANCEL')),
+          FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('ADD SELECTED')),
+        ],
+      ),
+    ));
+    if (chosen.isNotEmpty) {
+      setState(() => ids.addAll(chosen));
+      await widget.onChanged(MemoryAlbum(widget.album.id, widget.album.name, ids.toList()));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final items = widget.allPhotos.where((p) => ids.contains(p.id)).toList();
+    return Scaffold(
+      backgroundColor: parchment,
+      appBar: AppBar(
+        backgroundColor: leather,
+        foregroundColor: paper,
+        title: Text(widget.album.name),
+        actions: [IconButton(onPressed: addPhotos, icon: const Icon(Icons.add_photo_alternate))],
+      ),
+      body: Container(
+        margin: const EdgeInsets.all(10),
+        decoration: BoxDecoration(color: paper, border: Border.all(color: gold), borderRadius: BorderRadius.circular(12)),
+        child: items.isEmpty
+          ? const Center(child: Text('This book is empty. Add your first memories.'))
+          : GridView.builder(
+            padding: const EdgeInsets.all(12),
+            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3, crossAxisSpacing: 8, mainAxisSpacing: 8),
+            itemCount: items.length,
+            itemBuilder: (_, i) => GestureDetector(
+              onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoBookViewer(
+                photos: items, initialIndex: i, favoriteIds: {}, onFavorite: (_) {},
+              ))),
+              child: Container(padding: const EdgeInsets.all(3), decoration: BoxDecoration(border: Border.all(color: gold)), child: AssetThumb(asset: items[i])),
+            ),
+          ),
       ),
     );
   }
 }
 
-class AssetThumbnail extends StatelessWidget {
-  final AssetEntity asset;
-
-  const AssetThumbnail({
-    super.key,
-    required this.asset,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder(
-      future: asset.thumbnailDataWithSize(
-        const ThumbnailSize(400, 400),
-      ),
-      builder: (context, snapshot) {
-        if (snapshot.hasData && snapshot.data != null) {
-          return Image.memory(
-            snapshot.data!,
-            fit: BoxFit.cover,
-            width: double.infinity,
-            height: double.infinity,
-          );
-        }
-
-        return Container(
-          color: const Color(0xFFE8DDCA),
-          child: const Icon(
-            Icons.image_outlined,
-            color: brown,
-          ),
-        );
-      },
-    );
-  }
-}
-
-class PhotoViewer extends StatefulWidget {
+class PhotoBookViewer extends StatefulWidget {
   final List<AssetEntity> photos;
   final int initialIndex;
-
-  const PhotoViewer({
-    super.key,
-    required this.photos,
-    required this.initialIndex,
-  });
+  final Set<String> favoriteIds;
+  final Future<void> Function(AssetEntity) onFavorite;
+  const PhotoBookViewer({super.key, required this.photos, required this.initialIndex, required this.favoriteIds, required this.onFavorite});
 
   @override
-  State<PhotoViewer> createState() => _PhotoViewerState();
+  State<PhotoBookViewer> createState() => _PhotoBookViewerState();
 }
 
-class _PhotoViewerState extends State<PhotoViewer> {
-  late PageController controller;
-  late int currentIndex;
+class _PhotoBookViewerState extends State<PhotoBookViewer> {
+  late final PageController controller;
+  late int index;
+  Timer? timer;
+  bool playing = false;
 
   @override
   void initState() {
     super.initState();
-    currentIndex = widget.initialIndex;
-    controller = PageController(initialPage: currentIndex);
+    index = widget.initialIndex;
+    controller = PageController(initialPage: index);
   }
 
   @override
-  void dispose() {
-    controller.dispose();
-    super.dispose();
+  void dispose() { timer?.cancel(); controller.dispose(); super.dispose(); }
+
+  void slideshow() {
+    if (playing) {
+      timer?.cancel();
+      setState(() => playing = false);
+    } else {
+      setState(() => playing = true);
+      timer = Timer.periodic(const Duration(seconds: 3), (_) {
+        if (index < widget.photos.length - 1) {
+          controller.nextPage(duration: const Duration(milliseconds: 500), curve: Curves.easeInOut);
+        } else {
+          controller.animateToPage(0, duration: const Duration(milliseconds: 500), curve: Curves.easeInOut);
+        }
+      });
+    }
   }
 
   @override
   Widget build(BuildContext context) {
+    final asset = widget.photos[index];
     return Scaffold(
-      backgroundColor: const Color(0xFF211B16),
+      backgroundColor: leatherDark,
       appBar: AppBar(
-        backgroundColor: const Color(0xFF211B16),
-        foregroundColor: cream,
-        title: Text(
-          '${currentIndex + 1} / ${widget.photos.length}',
-          style: const TextStyle(
-            fontSize: 15,
-            letterSpacing: 2,
-          ),
-        ),
+        backgroundColor: leatherDark,
+        foregroundColor: paper,
+        title: Text('${index + 1} / ${widget.photos.length}'),
+        actions: [
+          IconButton(onPressed: slideshow, icon: Icon(playing ? Icons.pause : Icons.slideshow)),
+          IconButton(onPressed: () => widget.onFavorite(asset), icon: Icon(
+            widget.favoriteIds.contains(asset.id) ? Icons.favorite : Icons.favorite_border,
+            color: Colors.redAccent,
+          )),
+          IconButton(onPressed: () async {
+            final file = await asset.file;
+            if (file != null) await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
+          }, icon: const Icon(Icons.share)),
+        ],
       ),
       body: PageView.builder(
         controller: controller,
         itemCount: widget.photos.length,
-        onPageChanged: (index) {
-          setState(() {
-            currentIndex = index;
-          });
-        },
-        itemBuilder: (context, index) {
-          return PhotoFullScreen(
-            asset: widget.photos[index],
-          );
-        },
+        onPageChanged: (v) => setState(() => index = v),
+        itemBuilder: (_, i) => FutureBuilder(
+          future: widget.photos[i].file,
+          builder: (_, snap) {
+            if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: gold));
+            return Center(child: InteractiveViewer(
+              minScale: .8, maxScale: 5,
+              child: Image.file(snap.data!, fit: BoxFit.contain, width: double.infinity),
+            ));
+          },
+        ),
       ),
-    );
-  }
-}
-
-class PhotoFullScreen extends StatelessWidget {
-  final AssetEntity asset;
-
-  const PhotoFullScreen({
-    super.key,
-    required this.asset,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return FutureBuilder(
-      future: asset.file,
-      builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return const Center(
-            child: CircularProgressIndicator(
-              color: gold,
-            ),
-          );
-        }
-
-        final file = snapshot.data;
-
-        if (file == null) {
-          return const Center(
-            child: Icon(
-              Icons.broken_image_outlined,
-              color: cream,
-              size: 50,
-            ),
-          );
-        }
-
-        return Center(
-          child: InteractiveViewer(
-            minScale: 0.8,
-            maxScale: 5,
-            child: Image.file(
-              file,
-              fit: BoxFit.contain,
-              width: double.infinity,
-            ),
-          ),
-        );
-      },
+      bottomNavigationBar: Container(
+        color: leatherDark,
+        padding: const EdgeInsets.all(12),
+        child: Text(widget.photos[index].createDateTime.toLocal().toString().split('.').first,
+          textAlign: TextAlign.center, style: const TextStyle(color: parchment)),
+      ),
     );
   }
 }
