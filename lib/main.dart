@@ -382,7 +382,7 @@ class _MemoryBookHomeState extends State<MemoryBookHome> {
                         decoration: BoxDecoration(color: const Color(0xFFFFF8E9), border: Border.all(color: const Color(0xFFD3B477), width: 2), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 5, offset: Offset(1, 3))]),
                         child: framed(ClipRect(child: FutureBuilder<File?>(future: current!.file, builder: (_, snap) => snap.hasData
                           ? Image.file(snap.data!, fit: BoxFit.contain, width: double.infinity, height: double.infinity)
-                          : const Center(child: CircularProgressIndicator(color: gold))), padding: 3)),
+                          : const Center(child: CircularProgressIndicator(color: gold)))), padding: 3)),
                       ),
                       Positioned(left: -1, child: goldButton(Icons.chevron_left, () => setState(() => selectedBookIndex = (selectedBookIndex - 1 + list.length) % list.length), size: 34)),
                       Positioned(right: -1, child: goldButton(Icons.chevron_right, () => setState(() => selectedBookIndex = (selectedBookIndex + 1) % list.length), size: 34)),
