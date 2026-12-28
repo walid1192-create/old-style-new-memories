@@ -380,9 +380,17 @@ class _MemoryBookHomeState extends State<MemoryBookHome> {
                     Expanded(flex: 7, child: Stack(alignment: Alignment.center, children: [
                       Container(width: double.infinity, height: double.infinity, padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(color: const Color(0xFFFFF8E9), border: Border.all(color: const Color(0xFFD3B477), width: 2), boxShadow: const [BoxShadow(color: Colors.black26, blurRadius: 5, offset: Offset(1, 3))]),
-                        child: framed(ClipRect(child: FutureBuilder<File?>(future: current!.file, builder: (_, snap) => snap.hasData
-                          ? Image.file(snap.data!, fit: BoxFit.contain, width: double.infinity, height: double.infinity)
-                          : const Center(child: CircularProgressIndicator(color: gold)))), padding: 3)),
+                        child: framed(
+                          ClipRect(
+                            child: FutureBuilder<File?>(
+                              future: current!.file,
+                              builder: (_, snap) => snap.hasData
+                                  ? Image.file(snap.data!, fit: BoxFit.contain, width: double.infinity, height: double.infinity)
+                                  : const Center(child: CircularProgressIndicator(color: gold)),
+                            ),
+                          ),
+                          padding: 3,
+                        ),
                       ),
                       Positioned(left: -1, child: goldButton(Icons.chevron_left, () => setState(() => selectedBookIndex = (selectedBookIndex - 1 + list.length) % list.length), size: 34)),
                       Positioned(right: -1, child: goldButton(Icons.chevron_right, () => setState(() => selectedBookIndex = (selectedBookIndex + 1) % list.length), size: 34)),
@@ -618,7 +626,9 @@ class _AlbumPageState extends State<AlbumPage> {
   void initState() { super.initState(); ids = widget.album.assetIds.toSet(); }
 
   Future<void> addPhotos() async {
-    final chosen = <String>{};
+    // Start with the album's current contents so the same picker can add
+    // and remove photos without creating duplicate entries.
+    final chosen = ids.toSet();
     await showDialog<void>(context: context, builder: (ctx) => StatefulBuilder(
       builder: (ctx, refresh) => AlertDialog(
         backgroundColor: paper,
@@ -628,9 +638,15 @@ class _AlbumPageState extends State<AlbumPage> {
           itemCount: widget.allPhotos.length,
           itemBuilder: (_, i) {
             final p = widget.allPhotos[i];
-            final checked = ids.contains(p.id) || chosen.contains(p.id);
+            final checked = chosen.contains(p.id);
             return GestureDetector(
-              onTap: () => refresh(() { if (chosen.contains(p.id)) { chosen.remove(p.id); } else { chosen.add(p.id); } }),
+              onTap: () => refresh(() {
+                if (chosen.contains(p.id)) {
+                  chosen.remove(p.id);
+                } else {
+                  chosen.add(p.id);
+                }
+              }),
               child: Stack(fit: StackFit.expand, children: [
                 AssetThumb(asset: p),
                 if (checked) Container(color: gold.withOpacity(.35), child: const Icon(Icons.check_circle, color: Colors.white)),
@@ -644,9 +660,13 @@ class _AlbumPageState extends State<AlbumPage> {
         ],
       ),
     ));
-    if (chosen.isNotEmpty) {
-      setState(() => ids.addAll(chosen));
-      await widget.onChanged(MemoryAlbum(widget.album.id, widget.album.name, ids.toList()));
+    if (chosen.length != ids.length || !chosen.containsAll(ids)) {
+      setState(() {
+        ids = chosen;
+      });
+      await widget.onChanged(
+        MemoryAlbum(widget.album.id, widget.album.name, ids.toList()),
+      );
     }
   }
 
@@ -696,6 +716,7 @@ class PhotoBookViewer extends StatefulWidget {
 class _PhotoBookViewerState extends State<PhotoBookViewer> {
   late final PageController controller;
   late int index;
+  late Set<String> favoriteIds;
   Timer? timer;
   bool playing = false;
 
@@ -703,6 +724,7 @@ class _PhotoBookViewerState extends State<PhotoBookViewer> {
   void initState() {
     super.initState();
     index = widget.initialIndex;
+    favoriteIds = Set<String>.from(widget.favoriteIds);
     controller = PageController(initialPage: index);
   }
 
@@ -736,10 +758,25 @@ class _PhotoBookViewerState extends State<PhotoBookViewer> {
         title: Text('${index + 1} / ${widget.photos.length}'),
         actions: [
           IconButton(onPressed: slideshow, icon: Icon(playing ? Icons.pause : Icons.slideshow)),
-          IconButton(onPressed: () => widget.onFavorite(asset), icon: Icon(
-            widget.favoriteIds.contains(asset.id) ? Icons.favorite : Icons.favorite_border,
-            color: Colors.redAccent,
-          )),
+          IconButton(
+            onPressed: () async {
+              await widget.onFavorite(asset);
+              if (!mounted) return;
+              setState(() {
+                if (favoriteIds.contains(asset.id)) {
+                  favoriteIds.remove(asset.id);
+                } else {
+                  favoriteIds.add(asset.id);
+                }
+              });
+            },
+            icon: Icon(
+              favoriteIds.contains(asset.id)
+                  ? Icons.favorite
+                  : Icons.favorite_border,
+              color: Colors.redAccent,
+            ),
+          ),
           IconButton(onPressed: () async {
             final file = await asset.file;
             if (file != null) await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
