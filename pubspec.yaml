@@ -1,17 +1,16 @@
-
 name: old_style_new_memories
-description: OLD STYLE NEW MEMORIES - Vintage Photo Album
+description: OLD STYLE NEW MEMORIES - Classic Photo Gallery
 publish_to: 'none'
 
 version: 2.1.0+3
 
 environment:
   sdk: '>=3.10.0 <4.0.0'
+  flutter: '>=3.38.1'
 
 dependencies:
   flutter:
     sdk: flutter
-
   cupertino_icons: ^1.0.8
   photo_manager: ^3.6.4
   shared_preferences: ^2.5.6
