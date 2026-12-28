@@ -135,7 +135,7 @@ class _MemoryBookHomeState extends State<MemoryBookHome> {
     if (search.trim().isNotEmpty) {
       final q = search.toLowerCase();
       list = list.where((p) =>
-        p.title.toLowerCase().contains(q) ||
+        (p.title ?? '').toLowerCase().contains(q) ||
         p.createDateTime.toString().contains(q));
     }
     return list.toList();
@@ -641,7 +641,7 @@ class _AlbumPageState extends State<AlbumPage> {
             itemCount: items.length,
             itemBuilder: (_, i) => GestureDetector(
               onTap: () => Navigator.push(context, MaterialPageRoute(builder: (_) => PhotoBookViewer(
-                photos: items, initialIndex: i, favoriteIds: {}, onFavorite: (_) {},
+                photos: items, initialIndex: i, favoriteIds: {}, onFavorite: (_) async {},
               ))),
               child: Container(padding: const EdgeInsets.all(3), decoration: BoxDecoration(border: Border.all(color: gold)), child: AssetThumb(asset: items[i])),
             ),
