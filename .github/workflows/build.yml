@@ -11,25 +11,47 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: تحميل المشروع
+      - name: Checkout
         uses: actions/checkout@v4
 
-      - name: تثبيت Flutter
+      - name: Install Flutter
         uses: subosito/flutter-action@v2
         with:
           channel: stable
 
-      - name: إنشاء مشروع Flutter
-        run: |
-          flutter create . --project-name old_style_new_memories
+      - name: Create Android project
+        run: flutter create . --platforms=android --project-name old_style_new_memories
 
-      - name: تحميل الحزم
+      - name: Configure photo permissions
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("android/app/src/main/AndroidManifest.xml")
+          content = path.read_text()
+
+          permissions = """
+              <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+              <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+              <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+          """
+
+          if "READ_MEDIA_IMAGES" not in content:
+              content = content.replace("<application", permissions + "\n    <application", 1)
+
+          path.write_text(content)
+          PY
+
+      - name: Install dependencies
         run: flutter pub get
 
-      - name: بناء APK
+      - name: Check project
+        run: flutter analyze
+
+      - name: Build release APK
         run: flutter build apk --release
 
-      - name: حفظ APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: OLD-STYLE-NEW-MEMORIES
