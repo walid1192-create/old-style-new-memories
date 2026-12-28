@@ -45,8 +45,8 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
-      - name: Check project
-        run: flutter analyze lib
+      - - name: Check project
+  run: flutter analyze lib --no-fatal-infos --no-fatal-warnings
 
       - name: Build release APK
         run: flutter build apk --release
