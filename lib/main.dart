@@ -656,27 +656,62 @@ class PhotoBookViewer extends StatefulWidget {
   final int initialIndex;
   final Set<String> favoriteIds;
   final Future<void> Function(AssetEntity) onFavorite;
-  const PhotoBookViewer({super.key, required this.photos, required this.initialIndex, required this.favoriteIds, required this.onFavorite});
+
+  const PhotoBookViewer({
+    super.key,
+    required this.photos,
+    required this.initialIndex,
+    required this.favoriteIds,
+    required this.onFavorite,
+  });
 
   @override
   State<PhotoBookViewer> createState() => _PhotoBookViewerState();
 }
 
 class _PhotoBookViewerState extends State<PhotoBookViewer> {
-  late final PageController controller;
   late int index;
+  late final TransformationController _zoomController;
   Timer? timer;
   bool playing = false;
+
+  static const int _pagePhotoCount = 4;
+
+  int get _pageStart => (index ~/ _pagePhotoCount) * _pagePhotoCount;
 
   @override
   void initState() {
     super.initState();
-    index = widget.initialIndex;
-    controller = PageController(initialPage: index);
+    index = widget.initialIndex.clamp(0, widget.photos.length - 1).toInt();
+    _zoomController = TransformationController();
   }
 
   @override
-  void dispose() { timer?.cancel(); controller.dispose(); super.dispose(); }
+  void dispose() {
+    timer?.cancel();
+    _zoomController.dispose();
+    super.dispose();
+  }
+
+  void _selectPhoto(int newIndex) {
+    if (newIndex < 0 || newIndex >= widget.photos.length) return;
+    setState(() {
+      index = newIndex;
+      _zoomController.value = Matrix4.identity();
+    });
+  }
+
+  void _toggleZoom() {
+    final isZoomed = _zoomController.value.getMaxScaleOnAxis() > 1.05;
+    setState(() {
+      _zoomController.value = isZoomed
+          ? Matrix4.identity()
+          : (Matrix4.identity()
+            ..translate(-MediaQuery.of(context).size.width * 0.18,
+                -MediaQuery.of(context).size.height * 0.12)
+            ..scale(2.0));
+    });
+  }
 
   void slideshow() {
     if (playing) {
@@ -685,56 +720,351 @@ class _PhotoBookViewerState extends State<PhotoBookViewer> {
     } else {
       setState(() => playing = true);
       timer = Timer.periodic(const Duration(seconds: 3), (_) {
-        if (index < widget.photos.length - 1) {
-          controller.nextPage(duration: const Duration(milliseconds: 500), curve: Curves.easeInOut);
-        } else {
-          controller.animateToPage(0, duration: const Duration(milliseconds: 500), curve: Curves.easeInOut);
-        }
+        if (!mounted || widget.photos.isEmpty) return;
+        final next = (index + 1) % widget.photos.length;
+        _selectPhoto(next);
       });
     }
   }
 
+  Widget _pageDecoration({required Widget child, required bool left}) {
+    return Container(
+      margin: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(9),
+      decoration: BoxDecoration(
+        color: paper,
+        border: Border.all(color: gold, width: 1.5),
+        boxShadow: const [
+          BoxShadow(color: Colors.black26, blurRadius: 5, offset: Offset(1, 2)),
+        ],
+      ),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                border: Border.all(color: const Color(0xFFD8BD8B), width: 1),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.all(5),
+            child: child,
+          ),
+          Positioned(
+            bottom: 1,
+            left: left ? 4 : null,
+            right: left ? null : 4,
+            child: Icon(
+              left ? Icons.auto_awesome : Icons.star_border,
+              size: 13,
+              color: gold.withOpacity(.75),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _thumbnail(AssetEntity photo, int photoIndex) {
+    final selected = photoIndex == index;
+    return GestureDetector(
+      onTap: () => _selectPhoto(photoIndex),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: EdgeInsets.all(selected ? 4 : 2),
+        decoration: BoxDecoration(
+          color: selected ? const Color(0xFFFFE3A0) : const Color(0xFFE8D8B9),
+          border: Border.all(
+            color: selected ? gold : const Color(0xFFC7AD7D),
+            width: selected ? 2.2 : 1,
+          ),
+          boxShadow: selected
+              ? const [BoxShadow(color: Colors.black26, blurRadius: 5)]
+              : null,
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(2),
+          child: AssetThumb(asset: photo),
+        ),
+      ),
+    );
+  }
+
+  Widget _leftPage() {
+    final end = (_pageStart + _pagePhotoCount).clamp(0, widget.photos.length).toInt();
+    final pagePhotos = widget.photos.sublist(_pageStart, end);
+
+    return _pageDecoration(
+      left: true,
+      child: Column(
+        children: [
+          const Text(
+            'OUR MEMORIES',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF79552F),
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1.5,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Expanded(
+            child: GridView.builder(
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: pagePhotos.length,
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 2,
+                crossAxisSpacing: 7,
+                mainAxisSpacing: 7,
+              ),
+              itemBuilder: (_, i) =>
+                  _thumbnail(pagePhotos[i], _pageStart + i),
+            ),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: _pageStart > 0
+                    ? () => _selectPhoto(_pageStart - 1)
+                    : null,
+                icon: const Icon(Icons.chevron_left, color: leather),
+              ),
+              Text(
+                '${_pageStart + 1}–$end / ${widget.photos.length}',
+                style: const TextStyle(color: leather, fontSize: 9),
+              ),
+              IconButton(
+                visualDensity: VisualDensity.compact,
+                onPressed: end < widget.photos.length
+                    ? () => _selectPhoto(end)
+                    : null,
+                icon: const Icon(Icons.chevron_right, color: leather),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _rightPage() {
+    final asset = widget.photos[index];
+    return _pageDecoration(
+      left: false,
+      child: Column(
+        children: [
+          const Text(
+            'A SPECIAL MOMENT',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: Color(0xFF79552F),
+              fontSize: 10,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1.3,
+            ),
+          ),
+          const SizedBox(height: 7),
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFE9D9B9),
+                border: Border.all(color: const Color(0xFFC5A36C), width: 1.5),
+              ),
+              child: ClipRect(
+                child: FutureBuilder(
+                  future: asset.file,
+                  builder: (_, snap) {
+                    if (!snap.hasData) {
+                      return const Center(
+                        child: CircularProgressIndicator(color: gold),
+                      );
+                    }
+                    return GestureDetector(
+                      onDoubleTap: _toggleZoom,
+                      child: InteractiveViewer(
+                        transformationController: _zoomController,
+                        minScale: 1,
+                        maxScale: 5,
+                        boundaryMargin: const EdgeInsets.all(24),
+                        clipBehavior: Clip.hardEdge,
+                        child: Image.file(
+                          snap.data!,
+                          fit: BoxFit.contain,
+                          width: double.infinity,
+                          height: double.infinity,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            asset.createDateTime.toLocal().toString().split('.').first,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              color: Color(0xFF79552F),
+              fontSize: 9,
+              fontStyle: FontStyle.italic,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (widget.photos.isEmpty) {
+      return const Scaffold(
+        backgroundColor: leatherDark,
+        body: Center(
+          child: Text('No photos', style: TextStyle(color: paper)),
+        ),
+      );
+    }
+
     final asset = widget.photos[index];
     return Scaffold(
       backgroundColor: leatherDark,
       appBar: AppBar(
         backgroundColor: leatherDark,
         foregroundColor: paper,
-        title: Text('${index + 1} / ${widget.photos.length}'),
+        title: const Text(
+          'OLD STYLE NEW MEMORIES',
+          style: TextStyle(fontSize: 14, letterSpacing: 1),
+        ),
         actions: [
-          IconButton(onPressed: slideshow, icon: Icon(playing ? Icons.pause : Icons.slideshow)),
-          IconButton(onPressed: () => widget.onFavorite(asset), icon: Icon(
-            widget.favoriteIds.contains(asset.id) ? Icons.favorite : Icons.favorite_border,
-            color: Colors.redAccent,
-          )),
-          IconButton(onPressed: () async {
-            final file = await asset.file;
-            if (file != null) await SharePlus.instance.share(ShareParams(files: [XFile(file.path)]));
-          }, icon: const Icon(Icons.share)),
+          IconButton(
+            tooltip: playing ? 'Pause slideshow' : 'Slideshow',
+            onPressed: slideshow,
+            icon: Icon(playing ? Icons.pause : Icons.slideshow),
+          ),
+          IconButton(
+            tooltip: 'Favorite',
+            onPressed: () => widget.onFavorite(asset),
+            icon: Icon(
+              widget.favoriteIds.contains(asset.id)
+                  ? Icons.favorite
+                  : Icons.favorite_border,
+              color: Colors.redAccent,
+            ),
+          ),
+          IconButton(
+            tooltip: 'Share',
+            onPressed: () async {
+              final file = await asset.file;
+              if (file != null) {
+                await SharePlus.instance.share(
+                  ShareParams(files: [XFile(file.path)]),
+                );
+              }
+            },
+            icon: const Icon(Icons.share),
+          ),
         ],
       ),
-      body: PageView.builder(
-        controller: controller,
-        itemCount: widget.photos.length,
-        onPageChanged: (v) => setState(() => index = v),
-        itemBuilder: (_, i) => FutureBuilder(
-          future: widget.photos[i].file,
-          builder: (_, snap) {
-            if (!snap.hasData) return const Center(child: CircularProgressIndicator(color: gold));
-            return Center(child: InteractiveViewer(
-              minScale: .8, maxScale: 5,
-              child: Image.file(snap.data!, fit: BoxFit.contain, width: double.infinity),
-            ));
-          },
+      body: SafeArea(
+        child: Column(
+          children: [
+            Expanded(
+              child: Container(
+                margin: const EdgeInsets.fromLTRB(7, 5, 7, 4),
+                padding: const EdgeInsets.all(5),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF4A2B19),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: gold, width: 2),
+                  boxShadow: const [
+                    BoxShadow(
+                      color: Colors.black45,
+                      blurRadius: 10,
+                      offset: Offset(0, 4),
+                    ),
+                  ],
+                ),
+                child: Row(
+                  children: [
+                    Expanded(flex: 44, child: _leftPage()),
+                    Container(
+                      width: 5,
+                      margin: const EdgeInsets.symmetric(vertical: 8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF9B7546),
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                    Expanded(flex: 56, child: _rightPage()),
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 4, 8, 9),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: _toggleZoom,
+                      icon: const Icon(Icons.zoom_in),
+                      label: const Text('Zoom'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: parchment,
+                        side: const BorderSide(color: gold),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => _zoomController.value = Matrix4.identity(),
+                      icon: const Icon(Icons.fit_screen),
+                      label: const Text('Fit'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: parchment,
+                        side: const BorderSide(color: gold),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () async {
+                        final file = await asset.file;
+                        if (file != null) {
+                          await SharePlus.instance.share(
+                            ShareParams(files: [XFile(file.path)]),
+                          );
+                        }
+                      },
+                      icon: const Icon(Icons.share),
+                      label: const Text('Share'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: parchment,
+                        side: const BorderSide(color: gold),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.only(bottom: 5),
+              child: Text(
+                'Pinch with two fingers • Double tap to zoom',
+                style: TextStyle(color: parchment, fontSize: 10),
+              ),
+            ),
+          ],
         ),
-      ),
-      bottomNavigationBar: Container(
-        color: leatherDark,
-        padding: const EdgeInsets.all(12),
-        child: Text(widget.photos[index].createDateTime.toLocal().toString().split('.').first,
-          textAlign: TextAlign.center, style: const TextStyle(color: parchment)),
       ),
     );
   }
